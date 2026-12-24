@@ -1,7 +1,12 @@
-from fastapi import Depends, FastAPI, HTTPException, Query, Response
+import secrets
+from urllib.parse import urlencode
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import asynccontextmanager
+from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+import httpx
 from sqlmodel import SQLModel, Session, delete, select, create_engine, col
 from typing import Annotated, Sequence
 from pydantic import ValidationError
@@ -13,7 +18,7 @@ from modules.response_models import (
     UserCreate,
     UserResponse,
     AccessTokenResponseModel,
-    UserUpdateUsername
+    UserUpdateUsername,
 )
 from modules.tables import Level, User
 import bcrypt
@@ -38,7 +43,7 @@ load_dotenv()
 TOKEN_EXPIRATION_TIME = 30
 SECRET_KEY = os.environ["SECRET_KEY"]
 ALGORITHM = os.environ["ALGORITHM"]
-    
+
 
 # ---------- SQLModel SETUP ---------- #
 
@@ -71,7 +76,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(root_path="/api/v1", lifespan=lifespan)
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="test_auth") #Change URL back to auth when done testing
+oauth2_scheme = OAuth2PasswordBearer(
+    tokenUrl="test_auth"
+)  # Change URL back to auth when done testing
 
 origins = ["*"]  # All origins for now
 
@@ -152,9 +159,13 @@ async def read_level_at_pos(session: SessionDep, pos: int):
 
 
 @app.post("/levels", response_model=ResponseModel[Level], status_code=201)
-async def create_level(level: LevelCreate, session: SessionDep, current_user: User = Depends(get_current_user)):
+async def create_level(
+    level: LevelCreate,
+    session: SessionDep,
+    current_user: User = Depends(get_current_user),
+):
 
-    if current_user.user_priority < 50:
+    if current_user.permission_level < 50:
         raise HTTPException(status_code=401)
 
     try:
@@ -192,9 +203,13 @@ async def create_level(level: LevelCreate, session: SessionDep, current_user: Us
     except ValidationError:
         raise HTTPException(status_code=400, detail="Invalid level data provided.")
 
+
 @app.patch("/levels/{level_id}", response_model=ResponseModel[Level])
 async def update_level_pos(
-    session: SessionDep, level_id: int, current_user: User = Depends(get_current_user), new_pos: int = Query(ge=1, le=1000)
+    session: SessionDep,
+    level_id: int,
+    current_user: User = Depends(get_current_user),
+    new_pos: int = Query(ge=1, le=1000),
 ):
 
     this_level = get_level_by_id(session, level_id)
@@ -239,10 +254,10 @@ async def update_level_pos(
 async def delete_level_at_id(
     session: SessionDep, level_id: int, current_user: User = Depends(get_current_user)
 ):
-    
-    if current_user.user_priority < 50:
+
+    if current_user.permission_level < 50:
         raise HTTPException(status_code=401)
-    
+
     this_level = get_level_by_id(session, level_id)
 
     if not this_level:
@@ -271,75 +286,86 @@ async def delete_level_at_id(
 async def delete_all_levels(
     session: SessionDep, current_user: User = Depends(get_current_user)
 ):
-    
-    if current_user.user_priority < 100:
+
+    if current_user.permission_level < 100:
         raise HTTPException(status_code=401)
-    
+
     if current_user.user_id != 1:
         raise HTTPException(status_code=401)
-    
+
     session.exec(delete(Level))
     session.commit()
 
     return Response(status_code=204)
 
 
-@app.post("/register", status_code=201)
-async def register_user(session: SessionDep, user: UserCreate):
+@app.get("/auth/discord/login", status_code=301)
+async def discord_login():
 
-    user_password_input = user.password
-    hashed_password = hash_password(password=user_password_input)
+    state = secrets.token_urlsafe(32)
 
-    user_in_db = session.exec(
-        select(User).where(User.username == user.username)
-    ).first()
+    params = {
+        "client_id": os.environ["DISCORD_CLIENT_ID"],
+        "redirect_uri": os.environ["DISCORD_REDIRECT_URI"],
+        "state": state,
+        "response_type": "code",
+        "scope": "identify email guilds",
+    }
 
-    if user_in_db is not None:
-        raise HTTPException(status_code=409, detail="User already exists!")
+    url = f"{os.environ['DISCORD_OAUTH2_URL']}?{urlencode(params)}"
 
-    db_user = User.model_validate(user, update={"hashed_password": hashed_password})
-    session.add(db_user)
-    session.commit()
-    
-    
-# Use to test AUTH endpoint in Swagger Docs    
-@app.post("/test_auth", status_code=200, response_model=AccessTokenResponseModel)
-async def test_authenticate_user(session: SessionDep, form_data: OAuth2PasswordRequestForm = Depends()):
-
-    user_in_db = session.exec(
-        select(User).where(User.username == form_data.username)
-    ).first()
-
-    if user_in_db is None:
-        raise HTTPException(status_code=404, detail="Username not found!")
-
-    input_password = form_data.password
-
-    if not verify_password(input_password, user_in_db.hashed_password):
-        raise HTTPException(status_code=401, detail="Incorrect username or password!")
-
-    access_token = create_access_token(data={"sub": user_in_db.username})
-    return {"access_token": access_token, "token_type": "bearer"}
+    response = RedirectResponse(url=url)
+    response.set_cookie(key="discord_state", value=state, httponly=True, max_age=300)
+    return response
 
 
-@app.post("/auth", status_code=200, response_model=AccessTokenResponseModel)
-async def authenticate_user(session: SessionDep, user: UserCreate):
+@app.get("/auth/discord/callback")
+async def discord_callback(
+    request: Request, code: str, state: str, response: Response, session: SessionDep
+):
+    discord_state = request.cookies.get("discord_state")
+    if not discord_state or discord_state != state:
+        raise HTTPException(status_code=400, detail="Invalid state parameter!")
 
-    user_in_db = session.exec(
-        select(User).where(User.username == user.username)
-    ).first()
+    token_data = {
+        "client_id": os.environ["DISCORD_CLIENT_ID"],
+        "client_secret": os.environ["DISCORD_CLIENT_SECRET"],
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": os.environ["DISCORD_REDIRECT_URI"],
+    }
 
-    if user_in_db is None:
-        raise HTTPException(status_code=404, detail="Username not found!")
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
 
-    input_password = user.password
+    async with httpx.AsyncClient() as client:
+        token_response = await client.post(
+            os.environ["DISCORD_TOKEN_URL"], data=token_data, headers=headers
+        )
 
-    if not verify_password(input_password, user_in_db.hashed_password):
-        raise HTTPException(status_code=401, detail="Incorrect username or password!")
+        token_data = token_response.json()
+        if "access_token" not in token_data:
+            raise HTTPException(
+                status_code=400, detail="Failed to obtain access token from Discord!"
+            )
+        access_token = token_data["access_token"]
+        headers = {"Authorization": f"Bearer {access_token}"}
+        user_response = await client.get(
+            os.environ["DISCORD_USER_URL"], headers=headers
+        )
+        discord_user = user_response.json()
 
-    # Creates and returns the access token TODO: create response model for logins
-    access_token = create_access_token(data={"sub": user_in_db.username})
-    return {"access_token": access_token, "token_type": "bearer"}
+        new_user = User(
+            discord_id=discord_user["id"],
+            avatar_hash=discord_user.get("avatar"),
+            username=discord_user["username"],
+            email=discord_user["email"],
+            permission_level=0,
+        )
+        session.add(new_user)
+        session.commit()
+
+    response.delete_cookie("discord_state")
+    return RedirectResponse(url=os.environ["FRONTEND_URL"])
 
 
 @app.get("/users", response_model=ResponseModel[list[User]])
@@ -357,33 +383,35 @@ async def read_all_users(session: SessionDep):
 async def update_username(
     session: SessionDep,
     user: UserUpdateUsername,
-    user_id: int, 
-    current_user: User = Depends(get_current_user)
+    user_id: int,
+    current_user: User = Depends(get_current_user),
 ):
-    
+
     this_user = session.get(User, user_id)
-    
+
     if this_user is None:
-        raise HTTPException(status_code=404, detail=f"User with ID {user_id} not found!")
-    
+        raise HTTPException(
+            status_code=404, detail=f"User with ID {user_id} not found!"
+        )
+
     if this_user != current_user:
         raise HTTPException(status_code=409, detail="Invalid credentials")
-    
+
     this_user.username = user.username
     session.commit()
-    return {"data" : this_user}
+    return {"data": this_user}
 
 
 @app.delete("/users", status_code=204)
 async def delete_user_at_id(
     session: SessionDep, user_id: int, current_user: User = Depends(get_current_user)
 ):
-    
-    if current_user.user_priority < 100:
+
+    if current_user.permission_level < 100:
         raise HTTPException(status_code=401)
-    
+
     if current_user.user_id != 1:
-        raise HTTPException(status_code=401)    
+        raise HTTPException(status_code=401)
 
     this_user = session.exec(select(User).where(User.user_id == user_id)).first()
 
