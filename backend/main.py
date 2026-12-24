@@ -348,11 +348,22 @@ async def discord_callback(
                 status_code=400, detail="Failed to obtain access token from Discord!"
             )
         access_token = token_data["access_token"]
+
         headers = {"Authorization": f"Bearer {access_token}"}
         user_response = await client.get(
             os.environ["DISCORD_USER_URL"], headers=headers
         )
         discord_user = user_response.json()
+
+        servers_response = await client.get(
+            "https://discord.com/api/users/@me/guilds", headers=headers
+        )
+        servers = servers_response.json()
+
+        if not any(server["id"] == os.environ["NOX_SERVER_ID"] for server in servers):
+            raise HTTPException(
+                status_code=403, detail="You are not in nox motherfucker... RIGHT!?"
+            )
 
         new_user = User(
             discord_id=discord_user["id"],
@@ -365,7 +376,15 @@ async def discord_callback(
         session.commit()
 
     response.delete_cookie("discord_state")
-    return RedirectResponse(url=os.environ["FRONTEND_URL"])
+    return {
+        "message": "Discord callback received successfully!",
+        "discord_user": {
+            "id": discord_user["id"],
+            "username": discord_user["username"],
+            "email": discord_user["email"],
+            "avatar_hash": discord_user.get("avatar"),
+        },
+    }
 
 
 @app.get("/users", response_model=ResponseModel[list[User]])
