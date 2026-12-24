@@ -299,7 +299,7 @@ async def delete_all_levels(
     return Response(status_code=204)
 
 
-@app.get("/auth/discord/login", status_code=301)
+@app.get("/auth/discord/login", status_code=307)
 async def discord_login():
 
     state = secrets.token_urlsafe(32)
@@ -312,7 +312,7 @@ async def discord_login():
         "scope": "identify email guilds",
     }
 
-    url = f"{os.environ['DISCORD_OAUTH2_URL']}?{urlencode(params)}"
+    url = f"{os.environ['DISCORD_AUTH_URL']}?{urlencode(params)}"
 
     response = RedirectResponse(url=url)
     response.set_cookie(key="discord_state", value=state, httponly=True, max_age=300)
@@ -336,10 +336,9 @@ async def discord_callback(
     }
 
     headers = {"Content-Type": "application/x-www-form-urlencoded"}
-
     async with httpx.AsyncClient() as client:
         token_response = await client.post(
-            os.environ["DISCORD_TOKEN_URL"], data=token_data, headers=headers
+            url=os.environ["DISCORD_TOKEN_URL"], data=token_data, headers=headers
         )
 
         token_data = token_response.json()
@@ -376,15 +375,7 @@ async def discord_callback(
         session.commit()
 
     response.delete_cookie("discord_state")
-    return {
-        "message": "Discord callback received successfully!",
-        "discord_user": {
-            "id": discord_user["id"],
-            "username": discord_user["username"],
-            "email": discord_user["email"],
-            "avatar_hash": discord_user.get("avatar"),
-        },
-    }
+    return RedirectResponse(url=os.environ["FRONTEND_URL"])
 
 
 @app.get("/users", response_model=ResponseModel[list[User]])
