@@ -364,18 +364,64 @@ async def discord_callback(
                 status_code=403, detail="You are not in nox motherfucker... RIGHT!?"
             )
 
-        new_user = User(
-            discord_id=discord_user["id"],
-            avatar_hash=discord_user.get("avatar"),
-            username=discord_user["username"],
-            email=discord_user["email"],
-            permission_level=0,
-        )
-        session.add(new_user)
-        session.commit()
+        existing_user = session.exec(
+            select(User).where(User.discord_id == discord_user["id"])
+        ).first()
 
-    response.delete_cookie("discord_state")
-    return RedirectResponse(url=os.environ["FRONTEND_URL"])
+        if not existing_user:
+            new_user = User(
+                discord_id=discord_user["id"],
+                avatar_hash=discord_user.get("avatar"),
+                username=discord_user["username"],
+                email=discord_user["email"],
+                permission_level=0,
+            )
+            session.add(new_user)
+            session.commit()
+
+    redirect = RedirectResponse(url=os.environ["FRONTEND_URL"])
+    redirect.delete_cookie("discord_state")
+    redirect.set_cookie(
+        key="discord_access_token",
+        value=access_token,
+        httponly=True,
+        samesite="lax",
+        secure=False,  # Change to True in production with HTTPS
+        max_age=token_data.get("expires_in", 604800),
+    )
+    return redirect
+
+
+@app.get("/auth/me")
+async def get_this_user(request: Request, session: SessionDep):
+    access_token = request.cookies.get("discord_access_token")
+    if not access_token:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    headers = {"Authorization": f"Bearer {access_token}"}
+    async with httpx.AsyncClient() as client:
+        user_response = await client.get(
+            os.environ["DISCORD_USER_URL"], headers=headers
+        )
+
+    if user_response.status_code != 200:
+        raise HTTPException(status_code=401, detail="Discord token expired or invalid")
+
+    discord_user = user_response.json()
+
+    db_user = session.exec(
+        select(User).where(User.discord_id == discord_user["id"])
+    ).first()
+
+    return {
+        "discord_id": discord_user["id"],
+        "username": discord_user["username"],
+        "email": discord_user.get("email"),
+        "avatar": discord_user.get("avatar"),
+        "avatar_hash": discord_user.get("avatar"),
+        "user_id": db_user.user_id if db_user else None,
+        "permission_level": db_user.permission_level if db_user else 0,
+    }
 
 
 @app.get("/users", response_model=ResponseModel[list[User]])
