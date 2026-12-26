@@ -1,18 +1,17 @@
 import secrets
 from urllib.parse import urlencode
-
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import asynccontextmanager
 from fastapi.responses import RedirectResponse
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi.security import OAuth2PasswordBearer
 import httpx
-from sqlmodel import SQLModel, Session, delete, select, create_engine, col
-from typing import Annotated, Sequence
+from sqlmodel import delete, select, col
 from pydantic import ValidationError
-from datetime import datetime, timedelta, timezone
 from jose import JWTError, jwt
-from modules.response_models import (
+from backend.services import db_service, auth_service, level_service
+from backend.services.db_service import SessionDep
+from backend.modules.response_models import (
     ResponseModel,
     LevelCreate,
     UserCreate,
@@ -20,59 +19,17 @@ from modules.response_models import (
     AccessTokenResponseModel,
     UserUpdateUsername,
 )
-from modules.tables import Level, User
-import bcrypt
+from backend.modules.tables import Level, User
+from backend.services import level_service
 from dotenv import load_dotenv
 import os
-
-# TODO
-
-# Priorites:
-# Refactor helper functions to apply to multiple tables
-# Organize different endpoints into different folders using Routers
-# Learn to implement refresh tokens
-
-# Later on:
-# Implement leaderboard logic
-# Migrate to PostgreSQL for easier deployment
-
-# ---------- CONSTANTS ---------- #
-
-load_dotenv()
-
-TOKEN_EXPIRATION_TIME = 30
-SECRET_KEY = os.environ["SECRET_KEY"]
-ALGORITHM = os.environ["ALGORITHM"]
-
-
-# ---------- SQLModel SETUP ---------- #
-
-sqlite_file_name = "nox_list_database.db"
-sqlite_url = f"sqlite:///{sqlite_file_name}"
-
-connect_args = {"check_same_thread": False}
-engine = create_engine(sqlite_url, connect_args=connect_args)
-
-
-def create_db_and_tables():
-    SQLModel.metadata.create_all(engine)
-
-
-def get_session():
-    with Session(engine) as session:
-        yield session
-
-
-SessionDep = Annotated[Session, Depends(get_session)]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    create_db_and_tables()
+    db_service.create_db_and_tables()
     yield
 
-
-# ---------- API CONFIG ---------- #
 
 app = FastAPI(root_path="/api/v1", lifespan=lifespan)
 
@@ -97,7 +54,9 @@ async def get_current_user(
 
     try:
         # Decode the jwt token and extract the username from the payload
-        payload = jwt.decode(token, SECRET_KEY, algorithms=ALGORITHM)
+        payload = jwt.decode(
+            token, auth_service.SECRET_KEY, algorithms=auth_service.ALGORITHM
+        )
         current_username = payload.get("sub")
 
         if current_username is None:
@@ -125,7 +84,7 @@ async def root():
 async def read_all_levels(session: SessionDep, limit=Query(default=50)):
 
     try:
-        all_levels = get_all_levels(session, limit)
+        all_levels = level_service.get_all_levels(session, limit)
         return {"data": all_levels}
 
     except:
@@ -137,7 +96,7 @@ async def read_level_at_id(session: SessionDep, level_id: int):
 
     try:
 
-        this_level = get_level_by_id(session, level_id)
+        this_level = level_service.get_level_by_id(session, level_id)
         return {"data": this_level}
 
     except:
@@ -149,7 +108,7 @@ async def read_level_at_id(session: SessionDep, level_id: int):
 @app.get("/levels/pos/{pos}", response_model=ResponseModel[Level])
 async def read_level_at_pos(session: SessionDep, pos: int):
 
-    this_level = get_level_by_pos(session, pos)
+    this_level = level_service.get_level_by_pos(session, pos)
     if this_level is None:
         raise HTTPException(
             status_code=404, detail=f"Level at position {pos} not found!"
@@ -171,7 +130,7 @@ async def create_level(
     try:
 
         # Find the lowest level on the list
-        lowest_level = get_lowest_level(session)
+        lowest_level = level_service.get_lowest_level(session)
 
         # Add to the bottom if position is not given
         if level.list_position is None and lowest_level:
@@ -182,21 +141,23 @@ async def create_level(
         )
 
         # Check if a level already exists at the new position
-        level_at_pos = get_level_by_pos(session, new_level_model.list_position)
+        level_at_pos = level_service.get_level_by_pos(
+            session, new_level_model.list_position
+        )
 
         if level_at_pos:
 
-            affected_levels = get_affected_levels_post(
+            affected_levels = level_service.get_affected_levels_post(
                 session=session, pos=new_level_model.list_position
             )
 
-            shift_down_levels(
+            level_service.shift_down_levels(
                 session=session,
                 affected_levels=affected_levels,
             )
 
         session.add(new_level_model)
-        save_changes(session, new_level_model)
+        db_service.save_changes(session, new_level_model)
 
         return {"data": new_level_model}
 
@@ -212,7 +173,7 @@ async def update_level_pos(
     new_pos: int = Query(ge=1, le=1000),
 ):
 
-    this_level = get_level_by_id(session, level_id)
+    this_level = level_service.get_level_by_id(session, level_id)
 
     if this_level is None:
         raise HTTPException(
@@ -232,20 +193,20 @@ async def update_level_pos(
 
     # level moved up
     if new_pos < pos:
-        affected_levels = get_affected_levels_reorder(
+        affected_levels = level_service.get_affected_levels_reorder(
             session, pos, new_pos, move_levels_up=True
         )
-        shift_down_levels(session, affected_levels)
+        level_service.shift_down_levels(session, affected_levels)
 
     # Level moved down
     elif new_pos > pos:
-        affected_levels = get_affected_levels_reorder(
+        affected_levels = level_service.get_affected_levels_reorder(
             session, pos, new_pos, move_levels_up=False
         )
-        shift_up_levels(session, affected_levels)
+        level_service.shift_up_levels(session, affected_levels)
 
     this_level.list_position = new_pos
-    save_changes(session, this_level)
+    db_service.save_changes(session, this_level)
 
     return {"data": this_level}
 
@@ -258,7 +219,7 @@ async def delete_level_at_id(
     if current_user.permission_level < 50:
         raise HTTPException(status_code=401)
 
-    this_level = get_level_by_id(session, level_id)
+    this_level = level_service.get_level_by_id(session, level_id)
 
     if not this_level:
         raise HTTPException(
@@ -274,7 +235,7 @@ async def delete_level_at_id(
         .order_by(col(Level.list_position).desc())
     ).all()
 
-    shift_up_levels(session, affected_levels)
+    level_service.shift_up_levels(session, affected_levels)
 
     session.delete(this_level)
     session.commit()
@@ -316,6 +277,16 @@ async def discord_login():
 
     response = RedirectResponse(url=url)
     response.set_cookie(key="discord_state", value=state, httponly=True, max_age=300)
+    return response
+
+
+@app.post("/auth/discord/logout")
+async def discord_logout(response: Response):
+
+    response = RedirectResponse(url=os.environ["FRONTEND_URL"])
+    response.delete_cookie(
+        key="discord_access_token", httponly=True, samesite="lax", secure=False
+    )
     return response
 
 
@@ -477,112 +448,3 @@ async def delete_user_at_id(
 
     else:
         raise HTTPException(404, "User not found!")
-
-
-# ---------- HELPER FUNCTIONS ---------- #
-
-
-def hash_password(password: str) -> bytes:
-    password_bytes = password.encode("utf-8")
-    password_salt = bcrypt.gensalt(12)
-    hashed_password = bcrypt.hashpw(password_bytes, password_salt)
-    return hashed_password
-
-
-def verify_password(input_pw: str, stored_pw: str) -> bool:
-    stored_pw_bytes = stored_pw.encode("utf-8")
-    input_pw_bytes = input_pw.encode("utf-8")
-    return bcrypt.checkpw(input_pw_bytes, stored_pw_bytes)
-
-
-def create_access_token(data: dict) -> str:
-    to_encode = data.copy()
-    exp = datetime.now(timezone.utc) + timedelta(minutes=TOKEN_EXPIRATION_TIME)
-    to_encode.update({"exp": exp})
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, ALGORITHM)
-    return encoded_jwt
-
-
-def get_level_by_pos(session: SessionDep, pos: int):
-    this_level = session.exec(select(Level).where(Level.list_position == pos)).first()
-    return this_level
-
-
-def get_level_by_id(session: SessionDep, level_id: int):
-    this_level = session.get(Level, level_id)
-    return this_level
-
-
-def get_all_levels(session: SessionDep, limit):
-    all_levels = session.exec(
-        select(Level)
-        .where(Level.list_position <= limit)
-        .order_by(col(Level.list_position))
-    ).all()
-    return all_levels
-
-
-def get_lowest_level(session: SessionDep) -> Level | None:
-    lowest_level = session.exec(
-        select(Level).order_by(col(Level.list_position).desc())
-    ).first()
-    return lowest_level
-
-
-# Grabs all levels that will be affected by the position change when creating a new level
-def get_affected_levels_post(session: SessionDep, pos: int):
-
-    affected_levels = session.exec(
-        select(Level)
-        .where(Level.list_position >= pos)
-        .order_by(col(Level.list_position).desc())
-    ).all()
-
-    return affected_levels
-
-
-# Affected levels between new and old position, for reordering existing levels
-def get_affected_levels_reorder(
-    session: SessionDep, pos: int, new_pos: int, move_levels_up: bool
-):
-
-    if move_levels_up:
-        affected_levels = session.exec(
-            select(Level)
-            .where(Level.list_position >= new_pos, Level.list_position < pos)
-            .order_by(col(Level.list_position))
-        ).all()
-
-    else:
-        affected_levels = session.exec(
-            select(Level)
-            .where(Level.list_position <= new_pos, Level.list_position > pos)
-            .order_by(col(Level.list_position).desc())
-        ).all()
-
-    return affected_levels
-
-
-# Finds all levels above the new position and shifts each level down the list by 1
-# sets the new level's position to the new position
-def shift_down_levels(session: SessionDep, affected_levels: Sequence[Level]):
-
-    for lev in affected_levels:
-        lev.list_position += 1
-        session.flush()
-
-
-# Finds all levels between the new position and the current position
-# shifts each level up the list by 1 before setting the new level's position to the new position
-def shift_up_levels(session: SessionDep, affected_levels: Sequence[Level]):
-
-    for lev in affected_levels:
-        lev.list_position -= 1
-        session.flush()
-
-
-# Commit and refresh session
-def save_changes(session: SessionDep, level: Level):
-    session.commit()
-    session.refresh(level)
-    return level
