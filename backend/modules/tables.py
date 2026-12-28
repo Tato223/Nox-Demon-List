@@ -1,13 +1,15 @@
-from sqlmodel import SQLModel, Field
+from sqlmodel import SQLModel, Field, Relationship
+from datetime import datetime
 
 
 class Level(SQLModel, table=True):
     level_id: int | None = Field(default=None, primary_key=True)
-    level_name: str
-    creator: str
-    first_victor: str
-    completion_link: str
-    list_position: int = Field(unique=True, ge=1, le=1000)
+    level_name: str = Field(unique=True, index=True, nullable=False)
+    creator: str | User = Field(nullable=False, max_length=255)
+    first_victor: str | User = Field(nullable=False, max_length=255)
+    completion_link: str = Field(nullable=False, max_length=2048)
+    list_position: int = Field(unique=True, ge=1, le=1000, index=True)
+    records: list["Record"] | None = Relationship(back_populates="level")
 
 
 class User(SQLModel, table=True):
@@ -17,8 +19,23 @@ class User(SQLModel, table=True):
     username: str = Field(unique=True)
     email: str = Field(unique=True)
     permission_level: int = Field(default=0, ge=0, le=100)
+    records: list["Record"] | None = Relationship(back_populates="user")
 
     # Priority 0 = All users -> Submit records, read levels
     # Priority 30 = List Helpers -> Accept records
     # Priority 50 = List Moderators -> Modify list, edit Level details & position
     # Priority 100 = Owner (Me) -> Access all endpoints
+
+
+class Record(SQLModel, table=True):
+    record_id: int | None = Field(default=None, primary_key=True)
+
+    level_id: int = Field(foreign_key="level.level_id", nullable=False)
+    level: Level | None = Relationship(back_populates="records")
+
+    user_id: int = Field(foreign_key="user.user_id", nullable=False)
+    user: User | None = Relationship(back_populates="records")
+
+    completion_datetime: datetime = Field(nullable=False)
+    video_link: str = Field(nullable=False, max_length=2048)
+    accepted: bool = Field(default=False, nullable=False)
