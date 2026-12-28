@@ -6,7 +6,7 @@ from ..modules.tables import Level, User
 from ..services import db_service
 from ..services.auth_service import get_current_user
 from pydantic import ValidationError
-from sqlmodel import SQLModel, select, delete, col
+from sqlmodel import select, delete, col
 
 router = APIRouter(prefix="/levels", tags=["levels"])
 

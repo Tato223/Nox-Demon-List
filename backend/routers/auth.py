@@ -4,14 +4,11 @@ import os
 import secrets
 from urllib.parse import urlencode
 import httpx
-from ..services import auth_service
 from ..services.db_service import SessionDep
-from ..modules.response_models import ResponseModel, UserResponse
 from ..modules.tables import User
-from ..services import db_service
 from sqlmodel import select
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+router = APIRouter(tags=["auth"])
 
 
 @router.get("/discord/login", status_code=307)

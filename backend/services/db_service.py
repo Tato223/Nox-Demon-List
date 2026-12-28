@@ -1,6 +1,5 @@
 from typing import Annotated
 from fastapi.params import Depends
-from fastapi import FastAPI
 from sqlmodel import SQLModel, Session, create_engine
 from backend.modules.tables import Level
 
@@ -23,7 +22,6 @@ def get_session():
 SessionDep = Annotated[Session, Depends(get_session)]
 
 
-# Commit and refresh session
 def save_changes(session: SessionDep, level: Level):
     session.commit()
     session.refresh(level)
