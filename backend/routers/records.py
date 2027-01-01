@@ -1,14 +1,12 @@
 from fastapi import APIRouter, Depends
 from backend.modules.response_models import RecordRead, RecordCreate
 from backend.modules.tables import User
-from backend.services import record_service, auth_service
+from backend.services import record_service
 from backend.services.db_service import SessionDep
 from backend.services.auth_service import (
     get_current_user,
-    get_current_user_permission_level,
 )
 from backend.modules.tables import Record
-from sqlmodel import select
 
 router = APIRouter(tags=["records"])
 
@@ -46,9 +44,11 @@ def get_records_by_level_name(session: SessionDep, level_name: str):
 
 @router.post("/", response_model=RecordRead)
 def create_record(session: SessionDep, record: RecordCreate):
-    return record_service.create_record(session, record)
+    return record_service.submit_record(session, record)
 
 
 @router.patch("/{record_id}", response_model=RecordRead)
-def accept_record(session: SessionDep, current_user: User = Depends(get_current_user)):
-    
+def accept_record(
+    session: SessionDep, record_id: int, current_user: User = Depends(get_current_user)
+):
+    return record_service.accept_record(session, record_id, current_user)
