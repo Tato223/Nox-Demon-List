@@ -1,9 +1,13 @@
 from typing import Annotated
 from fastapi.params import Depends
 from sqlmodel import SQLModel, Session, create_engine
-from backend.modules.tables import Level
+from ..modules.tables import Level
+import os
+from dotenv import load_dotenv
 
-sqlite_file_name = "nox_list_database.db"
+load_dotenv()
+
+sqlite_file_name = os.environ["SQLITE_FILE_NAME"]
 sqlite_url = f"sqlite:///{sqlite_file_name}"
 
 connect_args = {"check_same_thread": False}

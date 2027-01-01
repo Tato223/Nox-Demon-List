@@ -55,3 +55,11 @@ async def get_current_user(
     ).first()
 
     return matching_user_in_db
+
+
+def get_current_user_permission_level(
+    current_user: User = Depends(get_current_user),
+) -> int:
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication Error.")
+    return current_user.permission_level

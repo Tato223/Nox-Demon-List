@@ -8,10 +8,10 @@ from ..services.auth_service import get_current_user
 from pydantic import ValidationError
 from sqlmodel import select, delete, col
 
-router = APIRouter(prefix="/levels", tags=["levels"])
+router = APIRouter(tags=["levels"])
 
 
-@router.get("/", response_model=ResponseModel[list[Level]])
+@router.get("", response_model=ResponseModel[list[Level]])
 async def read_all_levels(session: SessionDep, limit=Query(default=50)):
 
     try:
