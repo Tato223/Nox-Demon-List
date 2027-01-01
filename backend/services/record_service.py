@@ -78,7 +78,7 @@ def reject_record(session: SessionDep, record_id: int):
     return record
 
 
-def create_record(session: SessionDep, record: RecordCreate):
+def submit_record(session: SessionDep, record: RecordCreate):
     new_record = Record(**record.dict())
     new_record.accepted = False
     session.add(new_record)
